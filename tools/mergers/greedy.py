@@ -1,8 +1,8 @@
-from itertools import combinations
 import math
 from typing import Tuple
 
 from tools.mergers.merger_helper import bbox_union, area
+from tools.mergers.merge_queue import GreedyMergeQueue
 
 # ---------------------------------------------
 # 1) FLOPs params via β(L)
@@ -73,73 +73,49 @@ def greedy_roi_merge(rois, tau, image_size: Tuple[int, int], area_ratio_max: flo
         if tau > canvas_area:
             return [canvas_bbox]
     
-    # Precompute cost parameters
-    params = {id(r): __compute_cost_params(r) for r in clusters}
+    params = {}
 
-    # Gain matrix Δ_ij cached as a dict with keys (i,j)
-    def compute_delta(i_r, j_r):
-        # i_r, j_r — two ROIs
-        A_i, _, b_i = params[id(i_r)]
-        A_j, _, b_j = params[id(j_r)]
+    def cost_params(rect):
+        key = tuple(rect)
+        if key not in params:
+            params[key] = __compute_cost_params(rect)
+        return params[key]
 
-        # Union ROI
-        r_u = bbox_union(i_r, j_r)
-        A_u, _, b_u = __compute_cost_params(r_u)
+    def score(first, second):
+        area_first, _, beta_first = cost_params(first)
+        area_second, _, beta_second = cost_params(second)
+        union = bbox_union(first, second)
+        union_area, _, beta_union = cost_params(union)
+        gain = beta_first * area_first + beta_second * area_second - beta_union * union_area
+        candidate_area = area(first) + area(second)
+        if candidate_area <= 0 or gain <= tau or area(union) / candidate_area > area_ratio_max:
+            return None
+        return gain, union
 
-        # Δ = cost_i + cost_j - cost_u
-        # cost_i = b_i * A_i, but +K already accounted for in τ
-        delta = (b_i * A_i + b_j * A_j) - (b_u * A_u)
-        return delta, r_u
+    active = list(enumerate(clusters))
+    next_id = len(active)
+    queue = GreedyMergeQueue()
 
-    # Prepare all pairs
-    # Represent ROIs by their indices in clusters
-    while True:
-        best_delta = -1e18
-        best_pair = None
-        best_union = None
+    def enqueue(first_id, first, second_id, second):
+        candidate = score(first, second)
+        if candidate is not None:
+            queue.add(first_id, second_id, candidate[0], candidate[1])
 
-        if len(clusters) <= 1:
+    for i, (first_id, first) in enumerate(active):
+        for second_id, second in active[i + 1:]:
+            enqueue(first_id, first, second_id, second)
+
+    while len(active) > 1:
+        best = queue.pop_best([group_id for group_id, _ in active])
+        if best is None:
             break
+        _, first_id, second_id, _, union = best
+        active = [(group_id, rect) for group_id, rect in active
+                  if group_id not in (first_id, second_id)]
+        merged_id = next_id
+        next_id += 1
+        active.append((merged_id, union))
+        for group_id, rect in active[:-1]:
+            enqueue(group_id, rect, merged_id, union)
 
-        # Iterate over all pairs
-        for i, j in combinations(range(len(clusters)), 2):
-            ri = clusters[i]
-            rj = clusters[j]
-
-            delta, r_u = compute_delta(ri, rj)
-            u_area = area(r_u)
-            cand_area = area(ri) + area(rj)
-            #  coefficient "how much the ROI has been inflated"
-            if cand_area <= 0:
-                continue
-            ratio = u_area / cand_area
-
-            # Check if this is good: Δ > τ
-            if delta > tau and delta > best_delta and ratio <= area_ratio_max:
-                # beneficial to merge
-                best_delta = delta
-                best_pair = (i, j)
-                best_union = r_u
-
-        # If no pair is good — stop
-        if best_pair is None:
-            break
-
-        i, j = best_pair
-
-        # Merge ROI[i] + ROI[j] → union
-        r_u = best_union
-
-        # Replace two clusters with one
-        new_clusters = []
-        for k, r in enumerate(clusters):
-            if k not in best_pair:
-                new_clusters.append(r)
-        new_clusters.append(r_u)
-
-        clusters = new_clusters
-
-        # Update parameters for the new ROI
-        params = {id(r): __compute_cost_params(r) for r in clusters}
-
-    return clusters
+    return [rect for _, rect in active]

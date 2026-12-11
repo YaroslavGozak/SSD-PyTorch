@@ -12,6 +12,7 @@ __pycache__
 # Ignore dataset files
 *.csv
 *.json
+!experiments/roi_ablation/subsets/ca_pair_eval_800.json
 
 # Ignore checkpoints
 *.pth

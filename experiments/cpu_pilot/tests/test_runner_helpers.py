@@ -437,6 +437,27 @@ class PilotHelperTests(unittest.TestCase):
         self.assertEqual(clusters, [[0, 0, 48, 32]])
         self.assertTrue(any(decision["merged"] for decision in merger.decisions))
 
+    def test_affine_fast_path_reuses_shapes_and_matches_audited_partition(self):
+        boxes = [[0, 0, 10, 10], [1, 0, 11, 10], [2, 0, 12, 10]]
+        observed = []
+
+        def effective_shape(rect):
+            observed.append(tuple(rect))
+            return rect[3] - rect[1], rect[2] - rect[0]
+
+        audited = AffineCostMerger({"K_ms": 1.0, "c_ms_per_pixel": 0.01})
+        fast = AffineCostMerger(
+            {"K_ms": 1.0, "c_ms_per_pixel": 0.01}, record_decisions=False
+        )
+        audited_result = audited(boxes, effective_shape=effective_shape)
+        observed.clear()
+        fast_result = fast(boxes, effective_shape=effective_shape)
+
+        self.assertEqual(fast_result, audited_result)
+        self.assertFalse(fast.decisions)
+        self.assertEqual(len(observed), len(set(observed)))
+        self.assertTrue(audited.decisions)
+
 
 if __name__ == "__main__":
     unittest.main()

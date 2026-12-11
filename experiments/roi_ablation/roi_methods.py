@@ -590,6 +590,7 @@ def remap_packed_box(
 
     Detections crossing a tile seam are rejected; their index/reason should be
     retained by the caller rather than silently attributed to either source ROI.
+    ``model_hw`` describes the un-packed source input plane, not the packed canvas.
     """
     model_height, model_width = _frame_hw(model_hw)
     frame_height, frame_width = _frame_hw(frame_hw)

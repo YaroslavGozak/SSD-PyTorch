@@ -67,6 +67,20 @@ class ProtocolTests(unittest.TestCase):
                 if roi['roi_id'] in group['ids']:
                     self.assertEqual(union(group['box'],roi['box']),group['box'])
 
+    def test_cost_planning_caches_shapes_and_preserves_candidate_trace(self):
+        observed=[]
+
+        def counted_shape(box):
+            observed.append(tuple(box))
+            return self.shape(box)
+
+        estimator=Estimator(self.artifact,'affine',self.options)
+        groups,trace,_=plan(self.rois,'affine',counted_shape,self.options,estimator)
+
+        self.assertEqual(len(trace),4)
+        self.assertEqual(len(observed),len(set(observed)))
+        self.assertEqual(sorted(v for group in groups for v in group['ids']),['a','b','c'])
+
     def test_exact_oracle_and_greedy_label(self):
         table={f'{h}x{w}':[.5+h*w*.00001]*3 for h,w in {self.shape(b) for b in all_rectangles(self.rois)}}
         oracle=OracleCosts({'role':'heldout_reference','calibration_id':'x','table':table})

@@ -175,18 +175,28 @@ def plan(rois,policy,shape,options,estimator=None,oracle=None):
         return final,trace,'sequential_geometric'
     if policy=='oracle' and oracle is None:
         raise ValueError('Oracle reference missing')
+    shape_cache={}
+    decision_cache={}
+    def cached_shape(box):
+        key=tuple(box)
+        if key not in shape_cache:
+            shape_cache[key]=tuple(map(int,shape(box)))
+        return shape_cache[key]
     while len(groups)>1:
         best=None
         for i,j in itertools.combinations(range(len(groups)),2):
-            merged=merged_group(groups[i],groups[j])
-            shapes=[shape(g['box']) for g in (groups[i],groups[j],merged)]
-            decision=(oracle if policy=='oracle' else estimator).decision(*shapes)
+            merged_box=union(groups[i]['box'],groups[j]['box'])
+            shapes=(cached_shape(groups[i]['box']),cached_shape(groups[j]['box']),cached_shape(merged_box))
+            if shapes not in decision_cache:
+                decision_cache[shapes]=(oracle if policy=='oracle' else estimator).decision(*shapes)
+            decision=decision_cache[shapes]
             trace.append({'left':groups[i]['ids'],'right':groups[j]['ids'],'shapes':shapes,**decision})
             if decision['merge'] and (best is None or decision['gain_ms']>best[0]):
-                best=(decision['gain_ms'],i,j,merged)
+                best=(decision['gain_ms'],i,j)
         if best is None:
             break
-        _,i,j,merged=best
+        _,i,j=best
+        merged=merged_group(groups[i],groups[j])
         groups=[g for k,g in enumerate(groups) if k not in (i,j)]+[merged]
     ids=[v for g in groups for v in g['ids']]
     if sorted(ids)!=sorted(r['roi_id'] for r in rois):

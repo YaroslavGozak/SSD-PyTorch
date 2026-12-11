@@ -126,6 +126,36 @@ class ShapeValidationTests(unittest.TestCase):
             self.assertEqual(len(merger([(0,0,32,64),(0,64,32,128)])),2)
             self.assertEqual(CalibratedRoiMerger(str(path)).metadata()["policy_declaration"]["primary"],"linear_tau")
 
+    def test_calibrated_fast_path_reuses_shapes_and_matches_audited_partition(self):
+        from tools.mergers.calibrated import CalibratedRoiMerger
+        artifact=fixture()
+        for key,entry in artifact["latency_models"]["shape_lookup"]["table"].items():
+            height,width=map(int,key.split("x"))
+            entry["point_s"]=.01+height*width*.000001
+        boxes=[(0,0,32,32),(32,0,64,32),(64,0,96,32)]
+        observed=[]
+
+        def effective_shape(rect):
+            observed.append(tuple(rect))
+            return rect[3]-rect[1],rect[2]-rect[0]
+
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"fit.json"
+            write_json(path,artifact)
+            audited=CalibratedRoiMerger(str(path),dict(primary="shape_lookup"))
+            expected=audited(boxes,effective_shape=effective_shape)
+            observed.clear()
+            fast=CalibratedRoiMerger(
+                str(path),dict(primary="shape_lookup"),record_decisions=False
+            )
+            actual=fast(boxes,effective_shape=effective_shape)
+
+        self.assertEqual(actual,expected)
+        self.assertEqual(fast.merge_count,audited.merge_count)
+        self.assertFalse(fast.decisions)
+        self.assertEqual(len(observed),len(set(observed)))
+        self.assertTrue(audited.decisions)
+
     def test_piecewise_limit_both_branches_and_monotonicity(self):
         env=CalibrationEnvelope(1,100,1,100,1,100,.01,100)
         model=PolynomialLatencyModel("piecewise",dict(b0=.1,b1=.2,b2=.1),env,20)

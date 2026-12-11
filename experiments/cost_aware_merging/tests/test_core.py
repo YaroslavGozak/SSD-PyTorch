@@ -6,6 +6,8 @@ from experiments.cost_aware_merging.core import (DEFAULT_SHAPES, decide, generat
                                                  nearest_shape_cost, pair_geometry,
                                                  policy_decisions, summarize)
 from experiments.cost_aware_merging.run import _progress
+from tools.mergers.greedy import greedy_roi_merge
+from tools.mergers.merge_queue import GreedyMergeQueue
 from tools.mergers.simple2 import simple_roi_merge_v2
 
 
@@ -23,6 +25,34 @@ class GeometryTests(unittest.TestCase):
         # The distant box fails initially, then fits after the touching box grows the cluster.
         boxes = [(0, 0, 32, 32), (64, 0, 96, 32), (32, 0, 64, 32)]
         self.assertEqual(simple_roi_merge_v2(boxes, area_ratio_max=1), [(0, 0, 96, 32)])
+
+    def test_merge_queue_uses_current_order_for_equal_gains(self):
+        queue = GreedyMergeQueue()
+        queue.add(0, 2, 1.0, "ac")
+        queue.add(0, 1, 1.0, "ab")
+        queue.add(1, 2, 1.0, "bc")
+
+        selected = queue.pop_best([0, 1, 2])
+
+        self.assertEqual(selected[1:3], (0, 1))
+        self.assertEqual(selected[4], "ab")
+
+    def test_merge_queue_skips_removed_groups(self):
+        queue = GreedyMergeQueue()
+        queue.add(0, 1, 2.0, "stale")
+        queue.add(1, 2, 1.0, "live")
+
+        selected = queue.pop_best([1, 2])
+
+        self.assertEqual(selected[1:3], (1, 2))
+        self.assertEqual(selected[4], "live")
+
+    def test_cost_aware_greedy_merger_reuses_only_current_candidates(self):
+        boxes = [(0, 0, 32, 32), (16, 0, 48, 32), (32, 0, 64, 32)]
+        self.assertEqual(
+            greedy_roi_merge(boxes, tau=0, image_size=(320, 320)),
+            [(0, 0, 64, 32)],
+        )
 
     def test_geometric_policy_threshold_and_generated_pairs(self):
         first, second = Rectangle(0, 0, 10, 10), Rectangle(18, 0, 28, 10)

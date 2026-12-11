@@ -30,6 +30,7 @@ from torch.utils.data import DataLoader, Subset
 
 from experiments.cost_model_validation.common import file_sha256
 from experiments.cpu_pilot.prepare import CONFIDENCE_THRESHOLD, DEFAULT_MODELS, MODEL_CHECKPOINTS
+from tools.mergers.merge_queue import GreedyMergeQueue
 from tools.benchmarks.video_artifacts import detection_metrics, write_json
 from tools.helpers.pipeline import (
     _convert_rois_between_spaces,
@@ -250,12 +251,17 @@ def _validate_confidence(name, value):
 
 
 class AffineCostMerger:
-    """Greedily merge only when measured affine inference cost decreases."""
+    """Greedily merge when affine cost decreases.
+
+    Set ``record_decisions=False`` to skip the full candidate audit and use
+    incremental max-gain selection; effective shapes are cached in either mode.
+    """
 
     requires_effective_shape = True
 
-    def __init__(self, coefficients):
+    def __init__(self, coefficients, record_decisions=True):
         self.coefficients = coefficients
+        self.record_decisions = record_decisions
         self.decisions = []
 
     def __call__(self, rois, effective_shape=None, **_kwargs):
@@ -263,32 +269,81 @@ class AffineCostMerger:
         self.decisions = []
         if effective_shape is None:
             raise ValueError("Cost-aware merging requires measured effective tensor shapes")
+
+        shape_cache = {}
+        cost_cache = {}
+
+        def shape_for(rect):
+            key = tuple(rect)
+            if key not in shape_cache:
+                shape_cache[key] = effective_shape(rect)
+            return shape_cache[key]
+
+        def cost_for(shape):
+            if shape not in cost_cache:
+                cost_cache[shape] = _cost_ms(shape, self.coefficients)
+            return cost_cache[shape]
+
+        def score(first, second):
+            union = [
+                min(first[0], second[0]), min(first[1], second[1]),
+                max(first[2], second[2]), max(first[3], second[3]),
+            ]
+            separate_shapes = (shape_for(first), shape_for(second))
+            merged_shape = shape_for(union)
+            separate_ms = cost_for(separate_shapes[0]) + cost_for(separate_shapes[1])
+            merged_ms = cost_for(merged_shape)
+            return {
+                "union": union,
+                "first_shape_hw": separate_shapes[0],
+                "second_shape_hw": separate_shapes[1],
+                "union_shape_hw": merged_shape,
+                "separate_predicted_ms": separate_ms,
+                "merged_predicted_ms": merged_ms,
+                "predicted_gain_ms": separate_ms - merged_ms,
+            }
+
+        if not self.record_decisions:
+            active = list(enumerate(clusters))
+            next_id = len(active)
+            queue = GreedyMergeQueue()
+
+            def enqueue(first_id, first, second_id, second):
+                result = score(first, second)
+                if result["predicted_gain_ms"] > 0.0:
+                    queue.add(first_id, second_id, result["predicted_gain_ms"], result["union"])
+
+            for i, (first_id, first) in enumerate(active):
+                for second_id, second in active[i + 1:]:
+                    enqueue(first_id, first, second_id, second)
+
+            while len(active) > 1:
+                best = queue.pop_best([group_id for group_id, _ in active])
+                if best is None:
+                    break
+                _, first_id, second_id, _, union = best
+                active = [(group_id, box) for group_id, box in active
+                          if group_id not in (first_id, second_id)]
+                merged_id = next_id
+                next_id += 1
+                active.append((merged_id, union))
+                for group_id, box in active[:-1]:
+                    enqueue(group_id, box, merged_id, union)
+            return [box for _, box in active]
+
         while len(clusters) > 1:
             best = None
             for i in range(len(clusters)):
                 for j in range(i + 1, len(clusters)):
                     first, second = clusters[i], clusters[j]
-                    union = [
-                        min(first[0], second[0]), min(first[1], second[1]),
-                        max(first[2], second[2]), max(first[3], second[3]),
-                    ]
-                    separate_shapes = (effective_shape(first), effective_shape(second))
-                    merged_shape = effective_shape(union)
-                    separate_ms = sum(_cost_ms(shape, self.coefficients) for shape in separate_shapes)
-                    merged_ms = _cost_ms(merged_shape, self.coefficients)
-                    gain_ms = separate_ms - merged_ms
+                    result = score(first, second)
+                    gain_ms = result["predicted_gain_ms"]
                     self.decisions.append({
-                        "first": first, "second": second, "union": union,
-                        "first_shape_hw": separate_shapes[0],
-                        "second_shape_hw": separate_shapes[1],
-                        "union_shape_hw": merged_shape,
-                        "separate_predicted_ms": separate_ms,
-                        "merged_predicted_ms": merged_ms,
-                        "predicted_gain_ms": gain_ms,
+                        "first": first, "second": second, **result,
                         "merged": gain_ms > 0.0,
                     })
                     if gain_ms > 0.0 and (best is None or gain_ms > best[0]):
-                        best = gain_ms, i, j, union
+                        best = gain_ms, i, j, result["union"]
             if best is None:
                 break
             _, i, j, union = best
