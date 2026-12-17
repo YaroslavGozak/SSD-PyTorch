@@ -88,10 +88,15 @@ one more caveat). Otherwise:
 python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.12.0 torchvision==0.27.0
 grep -Ev '^(torch|torchvision)=' requirements313.txt > /tmp/ssd-requirements-pi.txt
 python -m pip install -r /tmp/ssd-requirements-pi.txt
-python -m pip install -r experiments/roi_ablation_ext/pi/requirements_pi_extra.txt
+python -m pip install -r experiments/roi_ablation_ext/pi/requirements_pi_extra.txt   # scipy, matplotlib only - see the note below
 python -m pip check
 python -m pip freeze > ~/object-detection/pip-freeze-$(date +%Y%m%d).txt      # part of the record
 ```
+
+> **Do not `pip install transformers`.** In this repository `transformers` is a *local* package (the folder `repo/transformers/`
+> with `pad_square`, `resize_longer_edge`, ...), not the Hugging Face library. The PyPI package of the same name can shadow it and
+> break the dataset import (`ImportError: ... transformers.pad_square`). It is therefore not in `requirements_pi_extra.txt`, and
+> `00_check_env.py` warns if it finds the pip package. If it is installed: `python -m pip uninstall transformers`, then check again.
 
 Create the environment file used by every later step (**always `source` it first**; thread settings must be identical for
 the cost profile and all runs — `3` leaves one core for the OS, as in the runbook):
@@ -276,6 +281,7 @@ test is for; remember it is one run per cell (desktop repeats showed run-to-run 
 
 | symptom | cause / fix |
 |---|---|
+| `ImportError` mentioning `transformers.pad_square` / `fixed_roi_crop` | the pip `transformers` package shadows the repo's own `transformers/` folder: `python -m pip uninstall transformers` |
 | `ImportError: libGL.so.1` | `sudo apt install libgl1 libglib2.0-0` |
 | `No matching distribution found for torch==2.12.0` | no aarch64 wheel for your Python: step 3a/3b fallback, record the versions |
 | `weights missing or wrong size` / sha mismatch | repeat section 5; do not use other weights |

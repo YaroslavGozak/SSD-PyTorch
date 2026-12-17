@@ -41,7 +41,7 @@ def main() -> None:
     # packages (name, pinned version or None)
     expected = {"torch": "2.12.0", "torchvision": "0.27.0", "ultralytics": "8.4.60", "numpy": "1.26.4"}
     for module in ("torch", "torchvision", "ultralytics", "numpy", "cv2", "scipy", "matplotlib", "psutil", "tqdm",
-                   "transformers", "filterpy", "yaml", "threadpoolctl", "PIL"):
+                   "filterpy", "yaml", "threadpoolctl", "PIL"):
         try:
             mod = importlib.import_module(module)
         except Exception as error:  # noqa: BLE001
@@ -59,6 +59,14 @@ def main() -> None:
                f"mkldnn={torch.backends.mkldnn.is_available()}")
     except Exception:  # noqa: BLE001
         pass
+
+    # `transformers` in this repo is a LOCAL package (repo/transformers/), not the Hugging Face library.
+    try:
+        from importlib.metadata import version
+        report("WARN", f"pip package 'transformers' {version('transformers')} is installed; it can shadow the repo's own "
+                       "transformers/ folder (ImportError on transformers.pad_square). Run: pip uninstall transformers")
+    except Exception:  # noqa: BLE001 - PackageNotFoundError: the desired state
+        report("OK", "no pip 'transformers' package installed (the repo has its own transformers/ folder)")
 
     # Pi hardware
     hw = pc.hardware_summary()
@@ -91,7 +99,7 @@ def main() -> None:
 
     # study files
     for name in ("experiments/roi_ablation_ext/open_loop.py", "experiments/roi_ablation_ext/pi/pi_launch.py",
-                 "experiments/cpu_pilot/run_pilot.py", "dataset/mot17.py"):
+                 "experiments/cpu_pilot/run_pilot.py", "dataset/mot17.py", "transformers/pad_square.py"):
         report("OK" if (pc.ROOT / name).is_file() else "FAIL",
                f"repo file {name}" + ("" if (pc.ROOT / name).is_file() else
                                       " missing - did you commit and push experiments/roi_ablation_ext/ ? (guide step 2)"))

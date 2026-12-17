@@ -1,5 +1,4 @@
 # Packages the ROI-ablation modules import that requirements313.txt does not list.
-# Install AFTER torch/torchvision and requirements313.txt (see PI_GUIDE.md, step 1).
+# Install AFTER torch/torchvision and requirements313.txt (see PI_GUIDE.md, section 3).
 scipy
 matplotlib
-transformers
