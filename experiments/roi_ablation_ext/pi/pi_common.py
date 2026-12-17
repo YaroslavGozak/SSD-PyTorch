@@ -34,6 +34,11 @@ OPERATING_POINTS: Dict[int, List[int]] = {320: [8, 16, 32, 64], 640: [16, 32, 64
 ALL_EVAL_SEQUENCES = ["MOT17-02", "MOT17-04", "MOT17-05", "MOT17-11", "MOT17-13"]
 ALL_SEQUENCES = ["MOT17-02", "MOT17-04", "MOT17-05", "MOT17-09", "MOT17-10", "MOT17-11", "MOT17-13"]
 METHODS = ["OVERLAP", "FCG", "CA", "FULL-TECH"]
+# PaD-paper variant: ROIs are previous-frame detections with padding 0, packed on a fixed square canvas. It does not use
+# the merger and does not depend on the tracker padding, so it is run ONCE per profile (not per padding).
+PADP_CANVASES: Dict[int, List[int]] = {320: [160, 192, 256], 640: [320, 384, 512], 1920: [960, 1152, 1536]}
+PADP_METHODS = {size: [f"PADP-{c}" for c in canvases] for size, canvases in PADP_CANVASES.items()}
+ALL_PADP = [m for methods in PADP_METHODS.values() for m in methods]
 
 WEIGHTS_SHA256 = "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
 WEIGHTS_BYTES = 5544453

@@ -62,6 +62,24 @@ def main() -> None:
             throttled[rec["run"]] = ",".join(sorted(flags))
 
     rows, missing = [], []
+
+    def add_row(long_side, padding, method, run_dir, full):
+        a = load_summary(run_dir, method)
+        slowest, stalls = frame_stats(run_dir, method)
+        fb = a["fallback_reasons"]
+        ref = desktop.get((long_side, padding, method), {}) if padding != "" else {}
+        rows.append({
+            "profile": long_side, "padding": padding, "method": method, "n_frames": a["num_frames"], "mAP50": a["mAP50"],
+            "rel_mAP50": a["mAP50"] / full["mAP50"] if full["mAP50"] else "", "latency_mean_ms": a["latency_mean_ms"],
+            "latency_median_ms": a["latency_median_ms"], "latency_p95_ms": a["latency_p95_ms"],
+            "speed_vs_full": full["latency_mean_ms"] / a["latency_mean_ms"],
+            "speed_vs_full_median": full["latency_median_ms"] / a["latency_median_ms"],
+            "px_over_full": a["tensor_pixels_over_full_frame_input"],
+            "fallback_frame_rate": (sum(fb.values()) if fb else 0) / a["num_frames"],
+            "slowest_frame_ms": slowest, "stall_frames": stalls, "throttled_flag": throttled.get(run_dir.name, ""),
+            "desktop_speed_vs_full": ref.get("speed_vs_full", ""), "desktop_rel_mAP50": ref.get("rel_mAP50", ""),
+            "run": run_dir.name})
+
     for long_side in sorted(pc.OPERATING_POINTS):
         runs = out / f"L{long_side}" / "evaluation" / "runs"
         selection = out / f"L{long_side}" / "selection.json"
@@ -83,21 +101,14 @@ def main() -> None:
                 if not (run_dir / "summary.json").exists():
                     missing.append(f"L{long_side} p{padding} {method}")
                     continue
-                a = load_summary(run_dir, method)
-                slowest, stalls = frame_stats(run_dir, method)
-                fb = a["fallback_reasons"]
-                ref = desktop.get((long_side, padding, method), {})
-                rows.append({
-                    "profile": long_side, "padding": padding, "method": method, "n_frames": a["num_frames"], "mAP50": a["mAP50"],
-                    "rel_mAP50": a["mAP50"] / full["mAP50"] if full["mAP50"] else "", "latency_mean_ms": a["latency_mean_ms"],
-                    "latency_median_ms": a["latency_median_ms"], "latency_p95_ms": a["latency_p95_ms"],
-                    "speed_vs_full": full["latency_mean_ms"] / a["latency_mean_ms"],
-                    "speed_vs_full_median": full["latency_median_ms"] / a["latency_median_ms"],
-                    "px_over_full": a["tensor_pixels_over_full_frame_input"],
-                    "fallback_frame_rate": (sum(fb.values()) if fb else 0) / a["num_frames"],
-                    "slowest_frame_ms": slowest, "stall_frames": stalls, "throttled_flag": throttled.get(name, ""),
-                    "desktop_speed_vs_full": ref.get("speed_vs_full", ""), "desktop_rel_mAP50": ref.get("rel_mAP50", ""),
-                    "run": name})
+                add_row(long_side, padding, method, run_dir, full)
+        for method in pc.PADP_METHODS[long_side]:  # one run per canvas (padding 0; the run's padding label is irrelevant)
+            found = [d for d in sorted(runs.glob(f"iso_c{pc.CONF:.2f}_p*_stride{args.stride}_{pc.slug(method)}{args.suffix}"))
+                     if (d / "summary.json").exists()]
+            if found:
+                add_row(long_side, "padp(0)", method, found[0], full)
+            else:
+                missing.append(f"L{long_side} {method}")
     if not rows:
         sys.exit("no finished runs found for this --stride/--suffix")
     dest = out / f"pi_evaluation_table_stride{args.stride}{args.suffix}.csv"

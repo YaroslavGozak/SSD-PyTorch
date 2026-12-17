@@ -1,16 +1,20 @@
 # MOT17 ROI-merger test on a Raspberry Pi 5 — step-by-step guide
 
 This guide repeats the desktop study's **isolated MOT17 matrix** (report §7.2) on a Raspberry Pi 5: the COCO `yolo26n`
-detector, open-loop protocol, methods **OVERLAP, FCG, CA, FULL-TECH** against the **FULL** full-frame baseline, every
-method timed in its own process. It needs no AI agent — only the scripts in this folder.
+detector, open-loop protocol, methods **OVERLAP, FCG, CA, FULL-TECH** and the PaD-paper variant **PADP** against the **FULL**
+full-frame baseline, every method timed in its own process. It needs no AI agent — only the scripts in this folder.
 
 What is re-measured **on the Pi**: the cost model (K, c, τ), every full-frame latency (the FULL baseline), every method's
 latency. What is **reused from the desktop** (frozen, calibration-chosen, not re-tuned on the Pi): confidence 0.10 and the
-padding lists — L320 `8 16 32 64`, L640 `16 32 64 128`, L1920 `12 24 48 96`. Not included: adaptive τ, closed-loop runs,
-PAD/PADP, VisDrone.
+padding lists — L320 `8 16 32 64`, L640 `16 32 64 128`, L1920 `12 24 48 96`. PADP canvases are the study's: L320 `160 192 256`,
+L640 `320 384 512`, L1920 `960 1152 1536`. Not included: adaptive τ, closed-loop runs, tracker-padded PAD, VisDrone.
+
+**PADP is special:** its ROIs are previous-frame detections with padding **0**, packed on a fixed square canvas; it does not use the
+merger and does not depend on the tracker padding. So it is run **once per canvas per profile** (3 runs per profile), not per
+padding, and shows `padp(0)` in the padding column.
 
 > **Honest status:** the scripts were written and exercised on the Windows desktop (download of one sequence over HTTP
-> range requests, manifest regeneration, cost profile, full-frame cache, ROI caches, isolated runs, summary, with
+> range requests, manifest regeneration, cost profile, full-frame cache, ROI caches, isolated runs incl. PADP, summary, with
 > the Pi thread policy). They have **not** been run on a real Pi 5. The Pi-only parts (aarch64 wheels, `vcgencmd`, thermal
 > files, tmux) follow the Pi runbook (`final_experiments/RASPBERRY_PI_STAGE3_STAGE4_RUNBOOK.md`). Expect to read an error
 > message once or twice; section 12 lists the likely ones.
@@ -27,18 +31,18 @@ All paths below assume the runbook layout; change `BASE` if yours differs (every
 
 ---
 
-## 1. On the desktop: publish the study code (once)
+## 1. On the desktop: publish the code (once, and again after every change to these scripts)
 
-`experiments/roi_ablation_ext/` is **not tracked by git yet** (and `*.json`, `*.csv`, `*.pt`, `outputs/` are git-ignored),
-so a plain `git pull` on the Pi would not contain it. On the desktop, in the repository root (PowerShell):
+The study lives on the branch **`roi_formation_ablation_study`**. `*.json`, `*.csv`, `*.pt` and `outputs/` are git-ignored, so
+data and results never travel through git (the Pi regenerates them). On the desktop, in the repository root (PowerShell):
 
 ```powershell
-git status --short                       # expect: " M config/voc.yaml" and "?? experiments/roi_ablation_ext/"
-git add experiments/roi_ablation_ext     # NOT config/voc.yaml - that is an unrelated local change
-git status --short                       # review: only experiments/roi_ablation_ext/... files are staged (about 1 MB)
-git commit -m "Add MOT17 ROI-merger ablation study and Raspberry Pi scripts"
-git push
-$COMMIT_SHA = (git rev-parse HEAD).Trim(); $COMMIT_SHA        # write this SHA down
+git branch --show-current                # must print: roi_formation_ablation_study
+git status --short                       # commit only experiments/roi_ablation_ext/...; NOT config/voc.yaml (unrelated local change)
+git add experiments/roi_ablation_ext
+git commit -m "Update MOT17 ROI-merger study / Raspberry Pi scripts"      # skip if there is nothing new
+git push -u origin roi_formation_ablation_study
+$COMMIT_SHA = (git rev-parse HEAD).Trim(); $COMMIT_SHA        # write this SHA down; the Pi must check out exactly it
 ```
 
 Also copy the desktop result table to a place you can reach (optional, lets the Pi summary show desktop numbers next to
@@ -53,11 +57,13 @@ case or Active Cooler): a throttling Pi produces meaningless timings.
 sudo apt update
 sudo apt install -y git python3-venv python3-pip tmux libgl1 libglib2.0-0
 mkdir -p ~/object-detection && cd ~/object-detection
-git clone https://github.com/YaroslavGozak/SSD-PyTorch.git repo
+git clone --branch roi_formation_ablation_study https://github.com/YaroslavGozak/SSD-PyTorch.git repo
 cd repo
-git checkout <COMMIT_SHA from step 1>
+git branch --show-current     # roi_formation_ablation_study
+git checkout <COMMIT_SHA from step 1>      # pin the exact commit (detached HEAD is expected)
 git rev-parse HEAD            # must equal that SHA
 git status --short            # must print nothing (clean tree)
+# later, after the desktop pushed new commits:  git fetch origin && git checkout <new SHA>
 ```
 
 ## 3. On the Pi: Python environment
@@ -210,7 +216,7 @@ Levers, from least to most intrusive to comparability with the desktop:
 
 | lever | how | effect |
 |---|---|---|
-| fewer profiles / paddings | `--profiles 320 640`, `--paddings 16 64` | cells you skip are simply absent |
+| fewer profiles / paddings / methods | `--profiles 320 640`, `--paddings 16 64`, `--no-padp`, `--methods CA FULL-TECH` | cells you skip are simply absent |
 | larger stride | `--stride 4` (desktop: 2) | fewer frames per run; noisier mAP, timing still valid |
 | sequence subset | **separate output folder:** `export PI_OUTPUT_ROOT=$PI_BASE/outputs/roi_ablation_ext/mot17_pi_sub; export PI_EVAL_SEQUENCES=MOT17-05,MOT17-11`, then run 03 and 04 again | different scene mix than the desktop; per-run speed ratios are still internal to the Pi |
 
@@ -229,7 +235,9 @@ python experiments/roi_ablation_ext/pi/04_run_matrix.py --profiles 320 640 --str
 python experiments/roi_ablation_ext/pi/04_run_matrix.py --profiles 1920 --stride 4
 ```
 
-Per profile it runs one cache-derived FULL run, then for each frozen padding the four methods, **one process each**. Before
+Per profile it runs one cache-derived FULL run, then for each frozen padding the four methods, then once the three PADP canvases —
+**one process each** (e.g. L640: 1 + 4×4 + 3 = 20 runs; all three profiles: 60). `--no-padp` skips PADP;
+`--methods PADP-384 CA` runs only the listed ones. Before
 each run it waits until the SoC is below 60 °C (`--start-temp`), after each run it sleeps 20 s, and it appends the
 temperature, governor, clock and `get_throttled` flags of every run to `pi_runs_log.jsonl`. Per-run console logs are in
 `outputs/.../logs/`. Run folders have the same names as on the desktop
@@ -246,7 +254,7 @@ python experiments/roi_ablation_ext/pi/05_summarize.py --stride 4    # a differe
 
 Writes `pi_evaluation_table_stride{S}.csv` and `.md` in the output folder and prints the table. Columns:
 `speed vs FULL` = FULL mean latency ÷ method mean latency (>1 = faster than the full frame); `rel mAP` = mAP50 ÷ FULL mAP50;
-`px/full` = tensor pixels relative to a full-frame input; `stalls` = frames slower than 10× the run's median; `throttled` =
+`px/full` = tensor pixels relative to a full-frame input; `fallback` = share of frames that fell back to a full frame (for PADP: the ROIs did not fit the canvas, which happens often at the largest canvases and for MOT17-05, a 640×480 sequence); `stalls` = frames slower than 10× the run's median; `throttled` =
 `get_throttled` flags seen at the start/end of the run. **Cells with stalls or throttling are suspect**: fix the cause
 (cooling, power, background job), then repeat just those cells with a suffix — e.g.
 `04_run_matrix.py --profiles 640 --paddings 32 --methods CA --suffix _r2` — and summarise with `--suffix _r2` to compare.
@@ -301,5 +309,5 @@ tar --exclude='cache' --exclude='manifest' -czf ~/roi_pi_results_$(date +%Y%m%d)
 | `01_download_weights.py` | weights + sha256 |
 | `02_download_mot17.py` | HTTP-range download of the 7 needed sequences + verification (stdlib only) |
 | `03_prepare.py` | manifest → cost profile → selection → full-frame cache → ROI caches |
-| `04_run_matrix.py` | plan/estimate, isolated runs with cooldown and telemetry |
+| `04_run_matrix.py` | plan/estimate, isolated runs (OVERLAP/FCG/CA/FULL-TECH per padding, PADP per canvas) with cooldown and telemetry |
 | `05_summarize.py` | table, stall and throttle flags, optional desktop columns |

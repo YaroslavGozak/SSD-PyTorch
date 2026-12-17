@@ -42,7 +42,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--profiles", type=int, nargs="+", default=sorted(pc.OPERATING_POINTS), choices=sorted(pc.OPERATING_POINTS))
     parser.add_argument("--paddings", type=int, nargs="+", default=None, help="subset of the frozen paddings (default: all)")
-    parser.add_argument("--methods", nargs="+", default=pc.METHODS, choices=pc.METHODS)
+    parser.add_argument("--methods", nargs="+", default=None, choices=pc.METHODS + pc.ALL_PADP,
+                        help="default: OVERLAP FCG CA FULL-TECH (per padding) plus the PADP canvases of the profile (once)")
+    parser.add_argument("--no-padp", action="store_true", help="skip the PADP runs")
     parser.add_argument("--stride", type=int, default=2, help="evaluate every Nth frame (desktop: 2). Larger = faster, noisier")
     parser.add_argument("--suffix", default="", help="e.g. _r2 for a repeat measurement of the same cell")
     parser.add_argument("--start-temp", type=float, default=60.0, help="wait until the SoC is below this (deg C) before each run")
@@ -69,12 +71,16 @@ def main() -> None:
         per_run_s = run_frames * (full_s + OVERHEAD_S)
         print(f"{name}: {frames} frames, full-frame mean {full_s * 1000:.0f} ms on this Pi -> stride {args.stride}: "
               f"{run_frames} frames/run, ~{per_run_s / 60:.0f} min per run (rough)")
+        chosen = args.methods if args.methods is not None else pc.METHODS + ([] if args.no_padp else pc.PADP_METHODS[long_side])
+        per_padding = [m for m in chosen if m in pc.METHODS]
+        padp = [m for m in chosen if m in pc.PADP_METHODS[long_side]]  # canvases of other profiles are ignored here
         cells = [(long_side, paddings[0], "FULL")] if not args.no_full else []
-        cells += [(long_side, p, m) for p in paddings for m in args.methods]
+        cells += [(long_side, p, m) for p in paddings for m in per_padding]
+        cells += [(long_side, paddings[0], m) for m in padp]  # PADP ignores the tracker padding: once per profile
         for cell in cells:
             plan.append(cell)
             estimate_s += per_run_s * (0.15 if cell[2] == "FULL" else 1.0) + 25  # +process start / warm-up
-    print(f"\nplanned runs: {len(plan)}; rough total {estimate_s / 3600:.1f} h (FULL runs only read the cache; "
+    print(f"\nplanned runs: {len(plan)} (incl. one cache-derived FULL and one run per PADP canvas for each profile); rough total {estimate_s / 3600:.1f} h (FULL runs only read the cache; "
           "estimate = frames x (full-frame latency + 30 ms)). Real runs are often faster for ROI methods, slower for FCG/CA.")
     if args.dry_run:
         return
